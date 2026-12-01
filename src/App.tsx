@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import './App.css'
-import { firebaseAuth, type AuthIdentity, type FirebaseAuthAdapter } from './firebase'
+import {
+  deletePhoneTransaction,
+  firebaseAuth,
+  subscribeToPhoneTransactions,
+  type AuthIdentity,
+  type FirebaseAuthAdapter,
+} from './firebase'
 
 type TransactionType = 'Income' | 'Expense'
 type Theme = 'light' | 'dark'
@@ -12,6 +18,7 @@ type Transaction = {
   date: string
   amount: number
   type: TransactionType
+  source?: 'android'
 }
 type Budget = { category: string; limit: number }
 type Goal = { id: string; name: string; target: number; current: number; deadline: string }
@@ -27,9 +34,16 @@ type Recurring = {
 }
 type ImportRow = { transaction: Omit<Transaction, 'id'> | null; reason: string; duplicate: boolean }
 type Notice = { id: string; title: string; message: string; kind: 'warning' | 'success' | 'info' }
+type PhoneSyncData = {
+  uid: string
+  status: 'connected' | 'error'
+  transactions: Transaction[]
+  error?: string
+}
 
 const transactionKey = 'finpilot_transactions'
 const budgetKey = 'finpilot_budgets'
+const noPhoneTransactions: Transaction[] = []
 const initialTransactions: Transaction[] = [
   { id: '1', name: 'Salary', category: 'Salary', date: '2026-12-01', amount: 25000, type: 'Income' },
   { id: '2', name: 'Freelance', category: 'Other Income', date: '2026-11-30', amount: 15000, type: 'Income' },
@@ -66,7 +80,7 @@ const normalizeTransactions = (value: unknown): Transaction[] | null => {
   const result: Transaction[] = []
   for (const item of value) {
     if (!isRecord(item)) return null
-    const { id, name, category, date, amount, type } = item
+    const { id, name, category, date, amount, type, source } = item
     if (
       (typeof id !== 'string' && typeof id !== 'number') ||
       typeof name !== 'string' ||
@@ -77,7 +91,15 @@ const normalizeTransactions = (value: unknown): Transaction[] | null => {
       amount < 0 ||
       (type !== 'Income' && type !== 'Expense')
     ) return null
-    result.push({ id: String(id), name, category, date, amount, type })
+    result.push({
+      id: String(id),
+      name,
+      category,
+      date,
+      amount,
+      type,
+      ...(source === 'android' ? { source: 'android' as const } : {}),
+    })
   }
   return result
 }
@@ -404,7 +426,7 @@ function AuthScreen({
             <div className="auth-benefits">
               <div><span>↗</span><div><strong>See the whole picture</strong><small>One clear view of income and spending</small></div></div>
               <div><span>◎</span><div><strong>Build toward your goals</strong><small>Make steady progress feel tangible</small></div></div>
-              <div><span>⌑</span><div><strong>Private by design</strong><small>Your finance data stays in this browser</small></div></div>
+              <div><span>⌑</span><div><strong>Private by design</strong><small>Only your Android-imported transactions sync to Firebase</small></div></div>
             </div>
           </div>
           <div className="auth-story-footer">PERSONAL FINANCE, THOUGHTFULLY MANAGED</div>
@@ -452,7 +474,7 @@ function AuthScreen({
               <p className="auth-switch"><button className="auth-link" type="button" onClick={() => changeView('login')}>← Back to sign in</button></p>
             </form>}
 
-            <div className="auth-card-footer"><span>⌑</span> Your finance data stays on this device</div>
+            <div className="auth-card-footer"><span>⌑</span> Android-imported transactions sync securely to your account</div>
           </div>
         </section>
       </div>
@@ -464,8 +486,10 @@ function App() {
   const [activePage, setActivePage] = useState('Dashboard')
   const [authUser, setAuthUser] = useState<AuthIdentity | null>(null)
   const [authReady, setAuthReady] = useState(false)
+  const [phoneSyncData, setPhoneSyncData] = useState<PhoneSyncData | null>(null)
   const [transactions, setTransactions] = useState<Transaction[]>(() =>
     readStored(transactionKey, initialTransactions, (value): value is Transaction[] => normalizeTransactions(value) !== null)
+      .filter((item) => item.source !== 'android')
       .map((item) => ({ ...item, id: String(item.id) }))
   )
   const [isDemoData, setIsDemoData] = useState(() => {
@@ -573,6 +597,54 @@ function App() {
     })
   }, [])
 
+  const phoneTransactions = authUser && phoneSyncData && phoneSyncData.uid === authUser.uid
+    ? phoneSyncData.transactions
+    : noPhoneTransactions
+  const phoneSyncStatus = !authUser
+    ? 'disconnected'
+    : phoneSyncData && phoneSyncData.uid === authUser.uid
+      ? phoneSyncData.status
+      : 'connecting'
+  const phoneSyncError = phoneSyncData && authUser && phoneSyncData.uid === authUser.uid
+    ? phoneSyncData.error
+    : undefined
+  const allTransactions = useMemo(() => {
+    const phoneIds = new Set(phoneTransactions.map((transaction) => transaction.id))
+    return [
+      ...phoneTransactions,
+      ...transactions.filter((transaction) =>
+        transaction.source !== 'android' && !phoneIds.has(transaction.id)),
+    ]
+  }, [phoneTransactions, transactions])
+
+  useEffect(() => {
+    if (!authUser?.uid) return
+    const uid = authUser.uid
+    return subscribeToPhoneTransactions(
+      uid,
+      (syncedTransactions) => {
+        const transactionsFromPhone = syncedTransactions.map((transaction) => ({
+          ...transaction,
+          source: 'android' as const,
+        }))
+        setPhoneSyncData({ uid, status: 'connected', transactions: transactionsFromPhone })
+        if (transactionsFromPhone.length > 0) {
+          setTransactions((previous) => isInitialSample(previous) ? [] : previous)
+          setIsDemoData(false)
+        }
+      },
+      (error) => {
+        setPhoneSyncData((previous) => ({
+          uid,
+          status: 'error',
+          transactions: previous?.uid === uid ? previous.transactions : [],
+          error: error.message,
+        }))
+        setNotice(`Phone transaction sync failed: ${error.message}`)
+      },
+    )
+  }, [authUser?.uid])
+
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(''), 3500)
@@ -614,10 +686,10 @@ function App() {
     }
   }
 
-  const income = transactions.filter((item) => item.type === 'Income').reduce((sum, item) => sum + item.amount, 0)
-  const expenses = transactions.filter((item) => item.type === 'Expense').reduce((sum, item) => sum + item.amount, 0)
+  const income = allTransactions.filter((item) => item.type === 'Income').reduce((sum, item) => sum + item.amount, 0)
+  const expenses = allTransactions.filter((item) => item.type === 'Expense').reduce((sum, item) => sum + item.amount, 0)
   const balance = income - expenses
-  const currentMonthTransactions = transactions.filter((item) => item.date.slice(0, 7) === localDate().slice(0, 7))
+  const currentMonthTransactions = allTransactions.filter((item) => item.date.slice(0, 7) === localDate().slice(0, 7))
   const monthIncome = currentMonthTransactions.filter((item) => item.type === 'Income').reduce((sum, item) => sum + item.amount, 0)
   const monthExpenses = currentMonthTransactions.filter((item) => item.type === 'Expense').reduce((sum, item) => sum + item.amount, 0)
 
@@ -635,7 +707,7 @@ function App() {
       start = dashboardStart
       end = dashboardEnd
     }
-    return transactions.filter((item) => (!start || item.date >= start) && (!end || item.date <= end))
+    return allTransactions.filter((item) => (!start || item.date >= start) && (!end || item.date <= end))
   }
   const dashboardTransactions = getDashboardTransactions()
   const dashboardIncome = dashboardTransactions.filter((item) => item.type === 'Income').reduce((sum, item) => sum + item.amount, 0)
@@ -648,7 +720,7 @@ function App() {
     })
     return [...totals.entries()].map(([category, total]) => ({ category, total })).sort((a, b) => b.total - a.total)
   }
-  const allCategoryTotals = aggregateCategories(transactions)
+  const allCategoryTotals = aggregateCategories(allTransactions)
   const dashboardCategories = aggregateCategories(dashboardTransactions)
 
   const getPeriodBounds = () => {
@@ -668,7 +740,7 @@ function App() {
     return { start: monthStart(now), end: localDate() }
   }
   const reportBounds = getPeriodBounds()
-  const reportTransactions = transactions.filter((item) =>
+  const reportTransactions = allTransactions.filter((item) =>
     (!reportBounds.start || item.date >= reportBounds.start) && (!reportBounds.end || item.date <= reportBounds.end))
   const reportIncome = reportTransactions.filter((item) => item.type === 'Income').reduce((sum, item) => sum + item.amount, 0)
   const reportExpenses = reportTransactions.filter((item) => item.type === 'Expense').reduce((sum, item) => sum + item.amount, 0)
@@ -679,14 +751,14 @@ function App() {
     return Array.from({ length: 6 }, (_, index) => {
       const date = new Date(today.getFullYear(), today.getMonth() - 5 + index, 1)
       const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-      const monthTransactions = transactions.filter((item) => item.date.slice(0, 7) === key)
+      const monthTransactions = allTransactions.filter((item) => item.date.slice(0, 7) === key)
       return {
         label: date.toLocaleDateString(undefined, { month: 'short' }),
         income: monthTransactions.filter((item) => item.type === 'Income').reduce((sum, item) => sum + item.amount, 0),
         expenses: monthTransactions.filter((item) => item.type === 'Expense').reduce((sum, item) => sum + item.amount, 0),
       }
     })
-  }, [transactions])
+  }, [allTransactions])
 
   const budgetStats = (categoryName: string) => {
     const spent = currentMonthTransactions
@@ -737,7 +809,7 @@ function App() {
   }, [budgets, currentMonthTransactions, recurring, goals, profile.currency, dismissedNotices])
   const unreadCount = notifications.filter((item) => !readNotices.includes(item.id)).length
 
-  const filteredTransactions = transactions.filter((item) => {
+  const filteredTransactions = allTransactions.filter((item) => {
     const text = `${item.name} ${item.category}`.toLowerCase()
     return text.includes(searchText.toLowerCase()) &&
       (filterType === 'All' || item.type === filterType) &&
@@ -801,8 +873,22 @@ function App() {
     showNotice(editingTransaction ? 'Transaction updated.' : 'Transaction added.')
   }
 
-  const deleteTransaction = (id: string) => {
+  const deleteTransaction = async (id: string) => {
     if (!window.confirm('Delete this transaction? This cannot be undone.')) return
+    const transaction = allTransactions.find((item) => item.id === id)
+    if (transaction?.source === 'android') {
+      if (!authUser) {
+        showNotice('Sign in again before deleting a synced phone transaction.')
+        return
+      }
+      try {
+        await deletePhoneTransaction(authUser.uid, id)
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : 'Could not delete the synced phone transaction.')
+        return
+      }
+      return
+    }
     setTransactions((previous) => previous.filter((item) => item.id !== id))
     setIsDemoData(false)
     showNotice('Transaction deleted.')
@@ -996,7 +1082,7 @@ function App() {
           : !name ? 'Missing description.'
             : !Number.isFinite(amount) || amount <= 0 ? 'Invalid or zero amount.'
               : ''
-        const duplicate = Boolean(date && name && Number.isFinite(amount) && transactions.some((item) =>
+        const duplicate = Boolean(date && name && Number.isFinite(amount) && allTransactions.some((item) =>
           item.date === date && item.name.toLowerCase() === name.toLowerCase() &&
           item.amount === amount && item.type === type))
         return {
@@ -1039,7 +1125,7 @@ function App() {
     const parsed = parsePaymentText(source).map((row) => {
       if (!row.transaction) return row
       const item = row.transaction
-      const duplicate = transactions.some((existing) =>
+      const duplicate = allTransactions.some((existing) =>
         existing.date === item.date &&
         existing.name.toLowerCase() === item.name.toLowerCase() &&
         existing.amount === item.amount &&
@@ -1082,7 +1168,7 @@ function App() {
     showNotice(`Imported ${importable.length} transaction${importable.length === 1 ? '' : 's'}.`)
   }
 
-  const exportTransactions = (items = transactions, fileName = 'FinPilot_Transactions.csv') => {
+  const exportTransactions = (items = allTransactions, fileName = 'FinPilot_Transactions.csv') => {
     if (items.length === 0) {
       showNotice('There are no transactions to export.')
       return
@@ -1108,7 +1194,7 @@ function App() {
       application: 'FinPilot',
       version: 1,
       exportedAt: new Date().toISOString(),
-      transactions, budgets, goals, recurring, profile, theme, readNotices, dismissedNotices,
+      transactions: allTransactions, budgets, goals, recurring, profile, theme, readNotices, dismissedNotices,
     }
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -1139,7 +1225,7 @@ function App() {
         ? { displayName: parsed.profile.displayName, currency: parsed.profile.currency }
         : profile
       if (!window.confirm('Restore this backup and replace the data currently stored in this browser?')) return
-      setTransactions(restoredTransactions)
+      setTransactions(restoredTransactions.filter((item) => item.source !== 'android'))
       setBudgets(parsed.budgets)
       setGoals(parsed.goals)
       setRecurring(parsed.recurring)
@@ -1159,7 +1245,7 @@ function App() {
   const exportAllCsv = () => {
     const lines = [
       ['Record Type', 'Name / Category', 'Date', 'Amount / Limit', 'Details'],
-      ...transactions.map((item) => ['Transaction', item.name, item.date, item.amount, `${item.category} · ${item.type}`]),
+      ...allTransactions.map((item) => ['Transaction', item.name, item.date, item.amount, `${item.category} · ${item.type}`]),
       ...budgets.map((item) => ['Budget', item.category, 'Monthly', item.limit, 'Category limit']),
       ...goals.map((item) => ['Savings goal', item.name, item.deadline, item.target, `Saved ${item.current}`]),
     ].map((row) => row.map(csvCell).join(',')).join('\r\n')
@@ -1222,7 +1308,7 @@ function App() {
         ? `${topCategory.category} is your highest recorded spending category so far, at ${money(topCategory.total)}. This month's average expense transaction is ${money(average)}. These figures reflect only transactions you have recorded.`
         : 'There are no recorded expenses yet. Add or import transactions to see category patterns.'
     }
-    return `Your recorded balance is ${money(balance)} across ${transactions.length} transactions. This month you recorded ${money(monthIncome)} income and ${money(monthExpenses)} expenses. I can help review spending, budgets, or savings based on this locally stored data.`
+    return `Your recorded balance is ${money(balance)} across ${allTransactions.length} transactions. This month you recorded ${money(monthIncome)} income and ${money(monthExpenses)} expenses. I can help review spending, budgets, or savings based on your recorded data.`
   }
 
   const askAssistant = (question = chatInput) => {
@@ -1250,8 +1336,8 @@ function App() {
         {item.type === 'Income' ? '+' : '−'}{money(item.amount)}
       </strong>
       {showActions && <div className="row-actions">
-        <button className="icon-btn" onClick={() => openTransaction(item)} aria-label={`Edit ${item.name}`} title="Edit">✎</button>
-        <button className="icon-btn danger" onClick={() => deleteTransaction(item.id)} aria-label={`Delete ${item.name}`} title="Delete">×</button>
+        {item.source !== 'android' && <button className="icon-btn" onClick={() => openTransaction(item)} aria-label={`Edit ${item.name}`} title="Edit">✎</button>}
+        <button className="icon-btn danger" onClick={() => void deleteTransaction(item.id)} aria-label={`Delete ${item.name}`} title="Delete">×</button>
       </div>}
     </div>
   ))
@@ -1336,7 +1422,7 @@ function App() {
       <section className="dashboard-columns lower-columns">
         <div className="panel recent-panel">
           <div className="panel-heading"><div><div className="eyebrow">LATEST ACTIVITY</div><h3>Recent transactions</h3></div><button className="text-btn" onClick={() => setActivePage('Transactions')}>View all <span>→</span></button></div>
-          {transactions.length ? renderTransactionRows([...transactions].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5), false) : <div className="empty-state"><span>⇄</span><h4>No transactions yet</h4><p>Add your first transaction to see it here.</p><button className="primary-btn" onClick={() => openTransaction()}>Add transaction</button></div>}
+          {allTransactions.length ? renderTransactionRows([...allTransactions].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5), false) : <div className="empty-state"><span>⇄</span><h4>No transactions yet</h4><p>Add your first transaction to see it here.</p><button className="primary-btn" onClick={() => openTransaction()}>Add transaction</button></div>}
         </div>
         <div className="panel budget-preview">
           <div className="panel-heading"><div><div className="eyebrow">STAY ON TRACK</div><h3>Monthly budgets</h3></div><button className="text-btn" onClick={() => setActivePage('Budgets')}>Manage <span>→</span></button></div>
@@ -1361,7 +1447,7 @@ function App() {
         <div className="filter-toolbar">
           <input className="search-field" type="search" placeholder="Search descriptions or categories" value={searchText} onChange={(event) => { setSearchText(event.target.value); setPage(1) }} />
           <select value={filterType} onChange={(event) => { setFilterType(event.target.value); setPage(1) }} aria-label="Filter by transaction type"><option>All</option><option>Income</option><option>Expense</option></select>
-          <select value={filterCategory} onChange={(event) => { setFilterCategory(event.target.value); setPage(1) }} aria-label="Filter by category"><option value="All">All categories</option>{[...new Set(transactions.map((item) => item.category))].sort().map((category) => <option key={category}>{category}</option>)}</select>
+          <select value={filterCategory} onChange={(event) => { setFilterCategory(event.target.value); setPage(1) }} aria-label="Filter by category"><option value="All">All categories</option>{[...new Set(allTransactions.map((item) => item.category))].sort().map((category) => <option key={category}>{category}</option>)}</select>
           <select value={sortBy} onChange={(event) => setSortBy(event.target.value)} aria-label="Sort transactions"><option value="date-newest">Newest first</option><option value="date-oldest">Oldest first</option><option value="amount-high">Amount: high to low</option><option value="amount-low">Amount: low to high</option><option value="name">Description A–Z</option></select>
         </div>
         <details className="advanced-filters"><summary>More filters <span>⌄</span></summary>
@@ -1375,7 +1461,7 @@ function App() {
         </details>
         {filteredTransactions.length ? <div className="transaction-list">{renderTransactionRows(pagedTransactions)}
           <div className="pagination"><span>{filteredTransactions.length} transaction{filteredTransactions.length === 1 ? '' : 's'} · Page {page} of {pageCount}</span><div><button disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>← Previous</button><button disabled={page >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>Next →</button></div></div>
-        </div> : <div className="empty-state"><span>⇄</span><h4>No transactions found</h4><p>{transactions.length ? 'Try adjusting your filters.' : 'Add a transaction or import a CSV to get started.'}</p>{!transactions.length && <button className="primary-btn" onClick={() => openTransaction()}>Add transaction</button>}</div>}
+        </div> : <div className="empty-state"><span>⇄</span><h4>No transactions found</h4><p>{allTransactions.length ? 'Try adjusting your filters.' : 'Add a transaction or import a CSV to get started.'}</p>{!allTransactions.length && <button className="primary-btn" onClick={() => openTransaction()}>Add transaction</button>}</div>}
       </section>
       <input ref={csvInput} className="visually-hidden" type="file" accept=".csv,text/csv" onChange={handleCsvFile} />
       {importRows && <div className="panel import-preview">
@@ -1419,7 +1505,7 @@ function App() {
     const savingRate = reportIncome > 0 ? Math.round(Math.max(0, ((reportIncome - reportExpenses) / reportIncome) * 100)) : 0
     const previousMonth = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)
     const previousKey = `${previousMonth.getFullYear()}-${String(previousMonth.getMonth() + 1).padStart(2, '0')}`
-    const previousSpending = transactions.filter((item) => item.date.slice(0, 7) === previousKey && item.type === 'Expense')
+    const previousSpending = allTransactions.filter((item) => item.date.slice(0, 7) === previousKey && item.type === 'Expense')
       .reduce((sum, item) => sum + item.amount, 0)
     const thisMonthSpending = currentMonthTransactions.filter((item) => item.type === 'Expense')
       .reduce((sum, item) => sum + item.amount, 0)
@@ -1501,7 +1587,8 @@ function App() {
         </form>
       </div>
       <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">APPEARANCE</div><h3>Theme</h3></div><span className="settings-icon">◐</span></div><p className="muted-copy">Choose the look that works best for you.</p><div className="theme-picker"><button className={theme === 'light' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('light')}><span className="theme-preview light-preview">☼</span><strong>Light</strong></button><button className={theme === 'dark' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('dark')}><span className="theme-preview dark-preview">☾</span><strong>Dark</strong></button></div></div>
-      <div className="panel settings-panel privacy-panel"><div className="panel-heading"><div><div className="eyebrow">YOUR DATA</div><h3>Private by design</h3></div><span className="settings-icon">⌑</span></div><p>Your financial data stays in this browser’s local storage. FinPilot does not connect to banks, send transaction data to a server, or use an AI API.</p><div className="privacy-points"><span>✓ No bank connection</span><span>✓ No account credentials collected</span><span>✓ Data stays on this device</span></div></div>
+      <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">PHONE NOTIFICATIONS</div><h3>PhonePe / Google Pay sync</h3></div><span className="settings-icon">◫</span></div><p className="muted-copy">{phoneSyncStatus === 'connected' ? 'Connected to your signed-in account. New transactions from the Android companion app appear here.' : phoneSyncStatus === 'connecting' ? 'Connecting to your phone transaction sync…' : phoneSyncStatus === 'error' ? 'Phone sync setup is incomplete. Check your Firestore database and security rules.' : 'Sign in to sync read-only transaction notifications from your Android phone.'}</p>{phoneSyncError && <p className="form-hint">{phoneSyncError}</p>}<p className="form-hint">Only new transaction notifications are imported. Old history still needs manual import. FinPilot never reads SMS, asks for UPI PIN/OTP, or initiates payments.</p></div>
+      <div className="panel settings-panel privacy-panel"><div className="panel-heading"><div><div className="eyebrow">YOUR DATA</div><h3>Private by design</h3></div><span className="settings-icon">⌑</span></div><p>Budgets, goals, and profile preferences stay in this browser. Transactions received from the Android companion are stored in your Firebase account and synced to signed-in FinPilot sessions.</p><div className="privacy-points"><span>✓ No bank connection</span><span>✓ No UPI PIN/OTP collected</span><span>✓ Android notification permission required</span></div></div>
       <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">BACKUP & RESTORE</div><h3>Take your data with you</h3></div><span className="settings-icon">⇧</span></div><p className="muted-copy">Create a private JSON backup or restore a previous FinPilot backup.</p><div className="settings-actions"><button className="secondary-btn" onClick={downloadBackup}>↓ Download JSON backup</button><button className="secondary-btn" onClick={() => restoreInput.current?.click()}>↑ Restore backup</button><button className="secondary-btn" onClick={exportAllCsv}>↓ Export all as CSV</button></div><input ref={restoreInput} className="visually-hidden" type="file" accept=".json,application/json" onChange={restoreBackup} /></div>
       <div className="panel settings-panel danger-zone"><div className="panel-heading"><div><div className="eyebrow">IRREVERSIBLE</div><h3>Reset application data</h3></div><span className="settings-icon">!</span></div><p>Remove transactions, budgets, goals, recurring entries, and profile preferences stored by FinPilot in this browser.</p><button className="danger-btn" onClick={resetData}>Reset all local data</button></div>
     </section>
@@ -1568,7 +1655,7 @@ function App() {
             <div className="panel-actions"><button type="button" className="secondary-btn" onClick={closeModal}>Cancel</button><button type="submit" className="primary-btn">{editingTransaction ? 'Save changes' : 'Save transaction'}</button></div>
           </form>}
           {modal === 'budget' && <form className="form-grid" onSubmit={saveBudget}>
-            <label>Category<select value={budgetForm.category} onChange={(event) => setBudgetForm((previous) => ({ ...previous, category: event.target.value }))}><option value="">Choose category</option>{[...new Set([...expenseCategories, ...transactions.filter((item) => item.type === 'Expense').map((item) => item.category), ...budgets.map((item) => item.category)])].map((item) => <option key={item}>{item}</option>)}</select></label>
+            <label>Category<select value={budgetForm.category} onChange={(event) => setBudgetForm((previous) => ({ ...previous, category: event.target.value }))}><option value="">Choose category</option>{[...new Set([...expenseCategories, ...allTransactions.filter((item) => item.type === 'Expense').map((item) => item.category), ...budgets.map((item) => item.category)])].map((item) => <option key={item}>{item}</option>)}</select></label>
             <label>Monthly limit ({profile.currency})<input required type="number" min="0.01" step="0.01" value={budgetForm.limit} onChange={(event) => setBudgetForm((previous) => ({ ...previous, limit: event.target.value }))} placeholder="0.00" /></label>
             <p className="form-hint">Spending is calculated from expense transactions dated in the current month.</p>
             <div className="panel-actions"><button type="button" className="secondary-btn" onClick={closeModal}>Cancel</button><button type="submit" className="primary-btn">Save budget</button></div>

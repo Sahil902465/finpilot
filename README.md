@@ -24,8 +24,22 @@ The Firebase web app configuration is in `src/firebase.ts`. Firebase web API key
 
 ## Transactions
 
-Transactions are stored in this browser's local storage. CSV statements can be imported and exported. PhonePe and Google Pay SMS or notification text can also be pasted for a reviewable transaction preview. The web app does not read SMS, notifications, or GPay history automatically; copy or export the data yourself before importing it.
+Transactions are stored in this browser's local storage. CSV statements can be imported and exported, and PhonePe/Google Pay text can be pasted for a reviewable preview.
+
+### Android notification companion
+
+The optional Android app in `android/` imports **new** payment notifications from Google Pay India and PhonePe after notification access is explicitly enabled. It cannot retrieve old transaction history, read SMS, initiate payments, or access UPI PINs/OTPs. The Android app requires a one-time sign-in with the same FinPilot email/password.
+
+To configure it:
+
+1. In Firebase Console, create a Cloud Firestore database and register an Android app with package ID `com.sahil902465.finpilot`.
+2. Download that app's `google-services.json` to `android/app/google-services.json`. It is ignored by Git; do not commit it.
+3. Publish the per-user Firestore rules from the repository root with `npx --yes firebase-tools deploy --only firestore:rules --project finpilot-558c1`. Sign in to Firebase CLI when prompted.
+4. Open the `android/` folder in Android Studio, build and install the app. Sign in, then enable **FinPilot Phone transaction notifications** in Android's Notification access settings.
+5. Keep transaction notifications enabled in Google Pay/PhonePe. Only parsed amount, date, merchant/category, type, and source are sent to `users/{uid}/phoneTransactions`; raw notification text is not stored. The website listens only to the signed-in user's documents.
+
+The Android project requires Android Studio, JDK 17+, and Android SDK 35. This repository does not include `google-services.json`.
 
 ## Privacy
 
-Authentication is handled by Firebase, but finance records are currently stored locally in the browser and are not synced to Firebase or isolated by account. Avoid using shared browsers for sensitive financial information.
+Budgets, goals, and profile preferences remain in browser local storage. Only transactions parsed by the Android companion are synced to Firestore, protected by `firestore.rules` so each account can read and write only its own records. FinPilot does not connect to a bank or ask for payment credentials.

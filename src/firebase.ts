@@ -8,6 +8,13 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth'
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getFirestore,
+  onSnapshot,
+} from 'firebase/firestore'
 
 export type AuthIdentity = {
   uid: string
@@ -23,6 +30,15 @@ export type FirebaseAuthAdapter = {
   signOut: () => Promise<void>
 }
 
+export type PhoneTransaction = {
+  id: string
+  name: string
+  category: string
+  date: string
+  amount: number
+  type: 'Income' | 'Expense'
+}
+
 const firebaseConfig = {
   apiKey: 'AIzaSyBu57e51sbCgChJe1-fR2D6WNr3-CDQiMI',
   authDomain: 'finpilot-558c1.firebaseapp.com',
@@ -34,6 +50,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig)
 const auth = getAuth(app)
+const database = getFirestore(app)
 
 const toIdentity = (user: {
   uid: string
@@ -68,4 +85,48 @@ export const firebaseAuth: FirebaseAuthAdapter = {
   async signOut() {
     await signOut(auth)
   },
+}
+
+export function subscribeToPhoneTransactions(
+  uid: string,
+  onTransactions: (transactions: PhoneTransaction[]) => void,
+  onError: (error: Error) => void,
+): () => void {
+  return onSnapshot(collection(database, 'users', uid, 'phoneTransactions'), (snapshot) => {
+    try {
+      const transactions = snapshot.docs.map((document) => {
+        const data = document.data()
+        if (
+          typeof data.name !== 'string' ||
+          typeof data.category !== 'string' ||
+          typeof data.date !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(data.date) ||
+          typeof data.amount !== 'number' ||
+          !Number.isFinite(data.amount) ||
+          data.amount <= 0 ||
+          (data.type !== 'Income' && data.type !== 'Expense')
+        ) {
+          throw new Error(`Invalid phone transaction data in document ${document.id}.`)
+        }
+        return {
+          id: `android:${document.id}`,
+          name: data.name,
+          category: data.category,
+          date: data.date,
+          amount: data.amount,
+          type: data.type,
+        }
+      })
+      onTransactions(transactions)
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Unable to read phone transactions.'))
+    }
+  }, onError)
+}
+
+export async function deletePhoneTransaction(uid: string, transactionId: string): Promise<void> {
+  if (!transactionId.startsWith('android:')) {
+    throw new Error('Invalid phone transaction ID.')
+  }
+  await deleteDoc(doc(database, 'users', uid, 'phoneTransactions', transactionId.slice('android:'.length)))
 }

@@ -30,6 +30,8 @@ Transactions are stored in this browser's local storage. CSV statements can be i
 
 The optional Android app in `android/` imports **new** payment notifications from Google Pay India and PhonePe after notification access is explicitly enabled. It cannot retrieve old transaction history, read SMS, initiate payments, or access UPI PINs/OTPs. The Android app requires a one-time sign-in with the same FinPilot email/password.
 
+In the website, open **Settings → PhonePe / Google Pay sync → Connect phone** for the setup steps. On Android, **Open Android companion** launches the companion if it is installed.
+
 To configure it:
 
 1. In Firebase Console, create a Cloud Firestore database and register an Android app with package ID `com.sahil902465.finpilot`.

@@ -533,7 +533,7 @@ function App() {
     (value): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
   ))
   const [notice, setNotice] = useState('')
-  const [modal, setModal] = useState<'transaction' | 'budget' | 'goal' | 'contribution' | 'recurring' | 'paste' | null>(null)
+  const [modal, setModal] = useState<'transaction' | 'budget' | 'goal' | 'contribution' | 'recurring' | 'paste' | 'phone-connect' | null>(null)
   const [pastedTransactions, setPastedTransactions] = useState('')
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null)
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null)
@@ -840,6 +840,14 @@ function App() {
     setEditingGoal(null)
     setEditingRecurring(null)
     setContributionGoal(null)
+  }
+
+  const openPhoneCompanion = () => {
+    if (!/Android/i.test(navigator.userAgent)) {
+      showNotice('Open FinPilot on your Android phone to launch the phone companion.')
+      return
+    }
+    window.location.href = 'finpilot://connect'
   }
 
   const openTransaction = (transaction?: Transaction) => {
@@ -1587,7 +1595,7 @@ function App() {
         </form>
       </div>
       <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">APPEARANCE</div><h3>Theme</h3></div><span className="settings-icon">◐</span></div><p className="muted-copy">Choose the look that works best for you.</p><div className="theme-picker"><button className={theme === 'light' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('light')}><span className="theme-preview light-preview">☼</span><strong>Light</strong></button><button className={theme === 'dark' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('dark')}><span className="theme-preview dark-preview">☾</span><strong>Dark</strong></button></div></div>
-      <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">PHONE NOTIFICATIONS</div><h3>PhonePe / Google Pay sync</h3></div><span className="settings-icon">◫</span></div><p className="muted-copy">{phoneSyncStatus === 'connected' ? 'Connected to your signed-in account. New transactions from the Android companion app appear here.' : phoneSyncStatus === 'connecting' ? 'Connecting to your phone transaction sync…' : phoneSyncStatus === 'error' ? 'Phone sync setup is incomplete. Check your Firestore database and security rules.' : 'Sign in to sync read-only transaction notifications from your Android phone.'}</p>{phoneSyncError && <p className="form-hint">{phoneSyncError}</p>}<p className="form-hint">Only new transaction notifications are imported. Old history still needs manual import. FinPilot never reads SMS, asks for UPI PIN/OTP, or initiates payments.</p></div>
+      <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">PHONE NOTIFICATIONS</div><h3>PhonePe / Google Pay sync</h3></div><span className="settings-icon">◫</span></div><p className="muted-copy">{phoneSyncStatus === 'connected' ? 'Connected to your signed-in account. New transactions from the Android companion app appear here.' : phoneSyncStatus === 'connecting' ? 'Connecting to your phone transaction sync…' : phoneSyncStatus === 'error' ? 'Phone sync setup is incomplete. Check your Firestore database and security rules.' : 'Sign in to sync read-only transaction notifications from your Android phone.'}</p>{phoneSyncError && <p className="form-hint">{phoneSyncError}</p>}<p className="form-hint">Only new transaction notifications are imported. Old history still needs manual import. FinPilot never reads SMS, asks for UPI PIN/OTP, or initiates payments.</p><div className="settings-actions"><button className="primary-btn" onClick={() => setModal('phone-connect')}>Connect phone</button></div></div>
       <div className="panel settings-panel privacy-panel"><div className="panel-heading"><div><div className="eyebrow">YOUR DATA</div><h3>Private by design</h3></div><span className="settings-icon">⌑</span></div><p>Budgets, goals, and profile preferences stay in this browser. Transactions received from the Android companion are stored in your Firebase account and synced to signed-in FinPilot sessions.</p><div className="privacy-points"><span>✓ No bank connection</span><span>✓ No UPI PIN/OTP collected</span><span>✓ Android notification permission required</span></div></div>
       <div className="panel settings-panel"><div className="panel-heading"><div><div className="eyebrow">BACKUP & RESTORE</div><h3>Take your data with you</h3></div><span className="settings-icon">⇧</span></div><p className="muted-copy">Create a private JSON backup or restore a previous FinPilot backup.</p><div className="settings-actions"><button className="secondary-btn" onClick={downloadBackup}>↓ Download JSON backup</button><button className="secondary-btn" onClick={() => restoreInput.current?.click()}>↑ Restore backup</button><button className="secondary-btn" onClick={exportAllCsv}>↓ Export all as CSV</button></div><input ref={restoreInput} className="visually-hidden" type="file" accept=".json,application/json" onChange={restoreBackup} /></div>
       <div className="panel settings-panel danger-zone"><div className="panel-heading"><div><div className="eyebrow">IRREVERSIBLE</div><h3>Reset application data</h3></div><span className="settings-icon">!</span></div><p>Remove transactions, budgets, goals, recurring entries, and profile preferences stored by FinPilot in this browser.</p><button className="danger-btn" onClick={resetData}>Reset all local data</button></div>
@@ -1639,7 +1647,18 @@ function App() {
 
       {modal && <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) closeModal() }}>
         <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-          <div className="panel-heading"><div><div className="eyebrow">FINPILOT</div><h2 id="modal-title">{modal === 'transaction' ? editingTransaction ? 'Edit transaction' : 'Add transaction' : modal === 'budget' ? 'Monthly budget' : modal === 'goal' ? editingGoal ? 'Edit savings goal' : 'Create savings goal' : modal === 'contribution' ? 'Add contribution' : modal === 'paste' ? 'Import from PhonePe / GPay' : editingRecurring ? 'Edit recurring item' : 'Add recurring item'}</h2></div><button className="icon-btn modal-close" onClick={closeModal} aria-label="Close dialog">×</button></div>
+          <div className="panel-heading"><div><div className="eyebrow">FINPILOT</div><h2 id="modal-title">{modal === 'transaction' ? editingTransaction ? 'Edit transaction' : 'Add transaction' : modal === 'budget' ? 'Monthly budget' : modal === 'goal' ? editingGoal ? 'Edit savings goal' : 'Create savings goal' : modal === 'contribution' ? 'Add contribution' : modal === 'paste' ? 'Import from PhonePe / GPay' : modal === 'phone-connect' ? 'Connect your phone' : editingRecurring ? 'Edit recurring item' : 'Add recurring item'}</h2></div><button className="icon-btn modal-close" onClick={closeModal} aria-label="Close dialog">×</button></div>
+          {modal === 'phone-connect' && <div className="form-grid">
+            <p>Connect PhonePe or Google Pay through the FinPilot Android companion. It reads only supported payment notifications after you enable Android Notification Access.</p>
+            <ol>
+              <li>Install and open the FinPilot Phone Android companion.</li>
+              <li>Sign in with the same FinPilot account used on this website.</li>
+              <li>Tap <strong>Enable notification access</strong> in the companion and allow FinPilot in Android settings.</li>
+              <li>Keep transaction notifications enabled in PhonePe or Google Pay.</li>
+            </ol>
+            <p className="form-hint">Only future notifications sync; old history must be imported manually. This repository does not yet include a downloadable APK, so the Android companion must first be built and installed. FinPilot never reads SMS, asks for a UPI PIN/OTP, or initiates payments.</p>
+            <div className="panel-actions"><button type="button" className="secondary-btn" onClick={closeModal}>Close</button><button type="button" className="primary-btn" onClick={openPhoneCompanion}>Open Android companion</button></div>
+          </div>}
           {modal === 'paste' && <form className="form-grid" onSubmit={previewPastedTransactions}>
             <p className="form-hint">Paste copied SMS or notification text. Separate multiple messages with a blank line. FinPilot will prepare a preview before anything is saved.</p>
             <label>PhonePe / GPay text<textarea required rows={9} value={pastedTransactions} onChange={(event) => setPastedTransactions(event.target.value)} placeholder={'Example:\nPaid ₹250 to Swiggy using GPay on 01/12/2026.\n\nReceived ₹5,000 from Rahul via PhonePe today.'} /></label>
